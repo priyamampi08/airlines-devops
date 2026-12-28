@@ -7,9 +7,9 @@ on:
      - ' aws-infra-terraform/** '
      - '.github/workflows/terraform-workflow.yml'
  workflow_dispatch: 
- permissions:
-    contents: read
-    id-token: write
+permissions:
+  contents: read
+  id-token: write
 jobs: 
   terraform:
     name: Terraform Plan
