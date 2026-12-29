@@ -102,11 +102,6 @@ module "internet-route" {
   igw_id         = module.igw.igw_id
 }
 
-module "terraform_state_bucket" {
-  source = "./modules/s3"
-  bucket = "airlines-devops-terraform-state-unique123"
-}
-
 module "eks_role_assign" {
   source       = "./modules/eks"
   cluster_name = "eks_master_node"
