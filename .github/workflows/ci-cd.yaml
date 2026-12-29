@@ -1,13 +1,19 @@
 name: Airline CI-CD
 
 on:
-  push:
-    branches:
-      - test
+  #push:
+   # branches:
+     # - test
+    #paths-ignore:
+     # - 'aws-infra-terraform/**'
+      #- '.github/workflows/terraform-workflow.yml'
 
-  pull_request:
-    branches:
-      - test
+  #pull_request:
+    #branches:
+     # - test
+    #paths-ignore:
+      #- 'aws-infra-terraform/**'
+      #- '.github/workflows/terraform-workflow.yml'
 
   workflow_dispatch:
 
@@ -22,6 +28,7 @@ env:
 
 jobs:
 
+
   ci-cd:
     name: Lint, Test, Build, Scan and Push
     runs-on: ubuntu-latest
@@ -32,6 +39,7 @@ jobs:
       # 1. CHECKOUT CODE
       # -----------------------------
       - name: Checkout code
+
         uses: actions/checkout@v4
 
 
