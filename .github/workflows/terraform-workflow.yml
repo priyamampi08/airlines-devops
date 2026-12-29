@@ -10,6 +10,25 @@ on:
       - '.github/workflows/terraform-workflow.yml'
 
   workflow_dispatch:
+    inputs:
+      action:
+        description: 'Choose Terraform operation'
+        required: true
+        type: choice
+        options:
+          - plan
+          - apply
+          - destroy
+        default: plan
+
+      confirm_destroy:
+        description: 'Type DESTROY to confirm infrastructure destruction'
+        required: false
+        type: choice
+        options:
+          - NO
+          - DESTROY
+        default: NO
 
 permissions:
   contents: read
@@ -25,7 +44,7 @@ env:
 
 jobs:
 
-  # JOB 1: Create and manage the S3 backend
+  # JOB 1: Create S3 backend if it does not exist
   backend-bootstrap:
     name: Create S3 Backend
     runs-on: ubuntu-latest
@@ -47,23 +66,20 @@ jobs:
       - name: Setup Terraform
         uses: hashicorp/setup-terraform@v3
 
-      - name: Create S3 Bucket and Migrate State
+      - name: Create S3 Backend Bucket if Missing
         shell: bash
         run: |
           BUCKET="airlines-devops-terraform-state-unique123"
 
+          terraform init -backend=false -input=false
+
           if aws s3api head-bucket --bucket "$BUCKET" 2>/dev/null; then
-            echo "S3 bucket already exists."
-            terraform init -input=false
-            terraform apply -input=false -auto-approve
+            echo "Backend bucket already exists. Skipping creation."
           else
-            echo "S3 bucket does not exist. Creating it."
-
-            terraform init -backend=false -input=false
+            echo "Backend bucket is not accessible."
+            echo "Attempting Terraform creation."
+            terraform plan -input=false
             terraform apply -input=false -auto-approve
-
-            echo "Migrating bootstrap state to S3."
-            terraform init -migrate-state -force-copy -input=false
           fi
 
   # JOB 2: Generate Terraform Plan
@@ -71,6 +87,8 @@ jobs:
     name: Terraform Plan
     runs-on: ubuntu-latest
     needs: backend-bootstrap
+
+    if: github.event_name == 'push' || inputs.action == 'plan'
 
     defaults:
       run:
@@ -108,13 +126,15 @@ jobs:
           path: aws-infra-terraform/tfplan
           if-no-files-found: error
 
-  # JOB 3: Apply Terraform Plan after approval
+  # JOB 3: Apply Infrastructure
   terraform-apply:
     name: Terraform Apply
     runs-on: ubuntu-latest
-    needs: terraform-plan
+    needs: backend-bootstrap
 
-    environment: terraform-apply
+    if: github.event_name == 'workflow_dispatch' && inputs.action == 'apply'
+
+
 
     defaults:
       run:
@@ -133,14 +153,53 @@ jobs:
       - name: Setup Terraform
         uses: hashicorp/setup-terraform@v3
 
-      - name: Download Terraform Plan
-        uses: actions/download-artifact@v4
+      - name: Terraform Init
+        run: terraform init -input=false
+
+      - name: Terraform Format Check
+        run: terraform fmt -check -recursive
+
+      - name: Terraform Validate
+        run: terraform validate
+
+      - name: Generate Apply Plan
+        run: terraform plan -input=false -out=tfplan
+
+      - name: Apply Infrastructure
+        run: terraform apply -input=false -auto-approve tfplan
+
+  # JOB 4: Destroy Infrastructure
+  terraform-destroy:
+    name: Terraform Destroy
+    runs-on: ubuntu-latest
+    needs: backend-bootstrap
+
+    if: github.event_name == 'workflow_dispatch' && inputs.action == 'destroy' && inputs.confirm_destroy == 'DESTROY'
+
+    environment: terraform-destroy
+
+    defaults:
+      run:
+        working-directory: aws-infra-terraform
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Configure AWS Credentials
+        uses: aws-actions/configure-aws-credentials@v4
         with:
-          name: terraform-plan
-          path: aws-infra-terraform
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
 
       - name: Terraform Init
         run: terraform init -input=false
 
-      - name: Terraform Apply
-        run: terraform apply -input=false -auto-approve tfplan
+      - name: Generate Destroy Plan
+        run: terraform plan -destroy -input=false -out=destroy.tfplan
+
+      - name: Destroy Infrastructure
+        run: terraform apply -input=false -auto-approve destroy.tfplan
