@@ -20,6 +20,7 @@ on:
           - apply
           - destroy
         default: plan
+
       confirm_destroy:
         description: Type DESTROY to confirm deletion
         required: false
@@ -55,89 +56,107 @@ jobs:
       - name: Setup Terraform
         uses: hashicorp/setup-terraform@v3
 
-      # STEP 1: Create or initialise the bootstrap backend
+      # STEP 1: Bootstrap the S3 state bucket
       - name: Bootstrap S3 Backend
         working-directory: aws-infra-terraform/backend-bootstrap
         shell: bash
+        env:
+          BUCKET: airlines-devops-terraform-state-unique123
+          STATE_KEY: backend-bootstrap/terraform.tfstate
         run: |
           set -euo pipefail
 
-          BUCKET="airlines-devops-terraform-state-unique123"
-          STATE_KEY="backend-bootstrap/terraform.tfstate"
-
-          echo "Checking S3 backend bucket..."
+          echo "Checking S3 bucket..."
 
           set +e
-          ERROR=$(aws s3api head-bucket --bucket "$BUCKET" 2>&1)
+          ERROR=$(aws s3api head-bucket \
+            --bucket "$BUCKET" 2>&1)
           STATUS=$?
           set -e
 
           if [ "$STATUS" -eq 0 ]; then
-            echo "Bucket exists. Checking bootstrap state..."
+            echo "S3 bucket exists."
 
-            set +e
-            aws s3api head-object \
+            if ! aws s3api head-object \
               --bucket "$BUCKET" \
-              --key "$STATE_KEY" >/dev/null 2>&1
-            STATE_STATUS=$?
-            set -e
-
-            if [ "$STATE_STATUS" -eq 0 ]; then
-              echo "Remote bootstrap state exists."
-
-              terraform init -reconfigure -input=false \
-                -backend-config="bucket=$BUCKET" \
-                -backend-config="key=$STATE_KEY" \
-                -backend-config="region=$AWS_REGION" \
-                -backend-config="encrypt=true" \
-                -backend-config="use_lockfile=true"
-            else
-              echo "ERROR: Bucket exists but bootstrap state is missing."
-              echo "Stopping to avoid creating duplicate infrastructure."
+              --key "$STATE_KEY" >/dev/null 2>&1; then
+              echo "ERROR: Bootstrap state is missing."
+              echo "Stopping to avoid duplicate resource creation."
               exit 1
             fi
 
-          elif echo "$ERROR" | grep -Eqi '404|NoSuchBucket|Not Found'; then
-            echo "Bucket does not exist. Creating it with Terraform."
+            echo "Bootstrap remote state exists."
 
+          elif echo "$ERROR" | grep -Eqi '404|NoSuchBucket'; then
+
+            echo "S3 bucket does not exist."
+            echo "Creating bucket with Terraform."
+
+            # First run: use local state
             terraform init -backend=false -input=false
+
+            terraform fmt -check
+            terraform validate
+
             terraform apply -input=false -auto-approve
 
-            echo "Migrating bootstrap state to S3..."
-
-            terraform init -migrate-state -force-copy -input=false \
-              -backend-config="bucket=$BUCKET" \
-              -backend-config="key=$STATE_KEY" \
-              -backend-config="region=$AWS_REGION" \
-              -backend-config="encrypt=true" \
-              -backend-config="use_lockfile=true"
-
           else
-            echo "ERROR: Unable to check S3 bucket."
+            echo "ERROR: S3 bucket check failed."
             echo "$ERROR"
             exit 1
           fi
 
-      # STEP 2: Initialise main Terraform
+          # Create the bootstrap S3 backend configuration
+          cat > backend.tf <<EOF
+          terraform {
+            backend "s3" {
+              bucket       = "$BUCKET"
+              key          = "$STATE_KEY"
+              region       = "$AWS_REGION"
+              encrypt      = true
+              use_lockfile = true
+            }
+          }
+          EOF
+
+          if aws s3api head-object \
+            --bucket "$BUCKET" \
+            --key "$STATE_KEY" >/dev/null 2>&1; then
+
+            echo "Using existing remote bootstrap state."
+
+            terraform init -reconfigure -input=false
+
+          else
+
+            echo "Migrating local bootstrap state to S3."
+
+            terraform init -migrate-state -force-copy -input=false
+
+          fi
+
+      # STEP 2: Initialise main infrastructure backend
       - name: Terraform Init
         working-directory: aws-infra-terraform
         run: terraform init -input=false
 
+      # STEP 3: Check formatting
       - name: Terraform Format
         working-directory: aws-infra-terraform
         run: terraform fmt -check -recursive
 
+      # STEP 4: Validate configuration
       - name: Terraform Validate
         working-directory: aws-infra-terraform
         run: terraform validate
 
-      # STEP 3: Automatic Plan on push or manual Plan
+      # STEP 5: Automatic plan on push or manual plan
       - name: Terraform Plan
         if: github.event_name == 'push' || inputs.action == 'plan'
         working-directory: aws-infra-terraform
         run: terraform plan -input=false
 
-      # STEP 4: Manual Apply
+      # STEP 6: Manual apply
       - name: Terraform Apply
         if: github.event_name == 'workflow_dispatch' && inputs.action == 'apply'
         working-directory: aws-infra-terraform
@@ -145,16 +164,20 @@ jobs:
           terraform plan -input=false -out=tfplan
           terraform apply -input=false tfplan
 
-      # STEP 5: Manual Destroy with confirmation
+      # STEP 7: Check destroy confirmation
       - name: Check Destroy Confirmation
         if: github.event_name == 'workflow_dispatch' && inputs.action == 'destroy'
+        env:
+          CONFIRM_DESTROY: ${{ inputs.confirm_destroy }}
         shell: bash
         run: |
-          if [ "${{ inputs.confirm_destroy }}" != "DESTROY" ]; then
-            echo "Destroy cancelled. You must type DESTROY."
+          if [ "$CONFIRM_DESTROY" != "DESTROY" ]; then
+            echo "Destroy cancelled."
+            echo "Enter DESTROY in the confirmation input."
             exit 1
           fi
 
+      # STEP 8: Manual destroy
       - name: Terraform Destroy
         if: github.event_name == 'workflow_dispatch' && inputs.action == 'destroy'
         working-directory: aws-infra-terraform
