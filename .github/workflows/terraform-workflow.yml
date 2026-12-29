@@ -12,7 +12,7 @@ on:
   workflow_dispatch:
     inputs:
       action:
-        description: 'Select Terraform operation'
+        description: Select Terraform operation
         required: true
         type: choice
         options:
@@ -20,6 +20,10 @@ on:
           - apply
           - destroy
         default: plan
+      confirm_destroy:
+        description: Type DESTROY to confirm deletion
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -29,15 +33,14 @@ env:
   AWS_REGION: ap-south-1
   TF_IN_AUTOMATION: true
 
-jobs:
+concurrency:
+  group: airlines-terraform-test
+  cancel-in-progress: false
 
+jobs:
   terraform:
     name: Terraform ${{ inputs.action || 'Plan' }}
     runs-on: ubuntu-latest
-
-    defaults:
-      run:
-        working-directory: aws-infra-terraform
 
     steps:
       - name: Checkout Repository
@@ -52,23 +55,109 @@ jobs:
       - name: Setup Terraform
         uses: hashicorp/setup-terraform@v3
 
+      # STEP 1: Create or initialise the bootstrap backend
+      - name: Bootstrap S3 Backend
+        working-directory: aws-infra-terraform/backend-bootstrap
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          BUCKET="airlines-devops-terraform-state-unique123"
+          STATE_KEY="backend-bootstrap/terraform.tfstate"
+
+          echo "Checking S3 backend bucket..."
+
+          set +e
+          ERROR=$(aws s3api head-bucket --bucket "$BUCKET" 2>&1)
+          STATUS=$?
+          set -e
+
+          if [ "$STATUS" -eq 0 ]; then
+            echo "Bucket exists. Checking bootstrap state..."
+
+            set +e
+            aws s3api head-object \
+              --bucket "$BUCKET" \
+              --key "$STATE_KEY" >/dev/null 2>&1
+            STATE_STATUS=$?
+            set -e
+
+            if [ "$STATE_STATUS" -eq 0 ]; then
+              echo "Remote bootstrap state exists."
+
+              terraform init -reconfigure -input=false \
+                -backend-config="bucket=$BUCKET" \
+                -backend-config="key=$STATE_KEY" \
+                -backend-config="region=$AWS_REGION" \
+                -backend-config="encrypt=true" \
+                -backend-config="use_lockfile=true"
+            else
+              echo "ERROR: Bucket exists but bootstrap state is missing."
+              echo "Stopping to avoid creating duplicate infrastructure."
+              exit 1
+            fi
+
+          elif echo "$ERROR" | grep -Eqi '404|NoSuchBucket|Not Found'; then
+            echo "Bucket does not exist. Creating it with Terraform."
+
+            terraform init -backend=false -input=false
+            terraform apply -input=false -auto-approve
+
+            echo "Migrating bootstrap state to S3..."
+
+            terraform init -migrate-state -force-copy -input=false \
+              -backend-config="bucket=$BUCKET" \
+              -backend-config="key=$STATE_KEY" \
+              -backend-config="region=$AWS_REGION" \
+              -backend-config="encrypt=true" \
+              -backend-config="use_lockfile=true"
+
+          else
+            echo "ERROR: Unable to check S3 bucket."
+            echo "$ERROR"
+            exit 1
+          fi
+
+      # STEP 2: Initialise main Terraform
       - name: Terraform Init
+        working-directory: aws-infra-terraform
         run: terraform init -input=false
 
       - name: Terraform Format
+        working-directory: aws-infra-terraform
         run: terraform fmt -check -recursive
 
       - name: Terraform Validate
+        working-directory: aws-infra-terraform
         run: terraform validate
 
+      # STEP 3: Automatic Plan on push or manual Plan
       - name: Terraform Plan
         if: github.event_name == 'push' || inputs.action == 'plan'
+        working-directory: aws-infra-terraform
         run: terraform plan -input=false
 
+      # STEP 4: Manual Apply
       - name: Terraform Apply
         if: github.event_name == 'workflow_dispatch' && inputs.action == 'apply'
-        run: terraform apply -input=false -auto-approve
+        working-directory: aws-infra-terraform
+        run: |
+          terraform plan -input=false -out=tfplan
+          terraform apply -input=false tfplan
+
+      # STEP 5: Manual Destroy with confirmation
+      - name: Check Destroy Confirmation
+        if: github.event_name == 'workflow_dispatch' && inputs.action == 'destroy'
+        shell: bash
+        run: |
+          if [ "${{ inputs.confirm_destroy }}" != "DESTROY" ]; then
+            echo "Destroy cancelled. You must type DESTROY."
+            exit 1
+          fi
 
       - name: Terraform Destroy
         if: github.event_name == 'workflow_dispatch' && inputs.action == 'destroy'
-        run: terraform destroy -input=false -auto-approve
+        working-directory: aws-infra-terraform
+        run: |
+          terraform plan -destroy -input=false -out=destroy.tfplan
+          terraform apply -input=false destroy.tfplan

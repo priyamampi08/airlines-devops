@@ -1,4 +1,3 @@
-
 terraform {
   required_version = ">= 1.10.0"
 
@@ -9,6 +8,7 @@ terraform {
     }
   }
 
+  backend "s3" {}
 }
 
 provider "aws" {
@@ -17,7 +17,6 @@ provider "aws" {
 
 module "terraform_state_bucket" {
   source = "../modules/s3"
-
   bucket = "airlines-devops-terraform-state-unique123"
 }
 
