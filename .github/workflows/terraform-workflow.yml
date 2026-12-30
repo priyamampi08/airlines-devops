@@ -44,6 +44,9 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
+      - name: Terraform Init
+        run: terraform init
+        working-directory: aws-infra-terraform
       - name: Checkout Repository
         uses: actions/checkout@v4
 
@@ -56,83 +59,7 @@ jobs:
       - name: Setup Terraform
         uses: hashicorp/setup-terraform@v3
 
-      # STEP 1: Bootstrap the S3 state bucket
-      
-      - name: Bootstrap S3 Backend
-        working-directory: aws-infra-terraform/backend-bootstrap
-        shell: bash
-        env:
-          BUCKET: airlines-devops-terraform-state-unique123
-          STATE_KEY: backend-bootstrap/terraform.tfstate
-        run: |
-          set -euo pipefail
-
-          echo "Checking S3 bucket..."
-
-          if aws s3api head-bucket --bucket "$BUCKET" 2>/dev/null; then
-
-            echo "S3 bucket exists."
-
-            if aws s3api head-object \
-              --bucket "$BUCKET" \
-              --key "$STATE_KEY" >/dev/null 2>&1; then
-
-              echo "Remote bootstrap state exists."
-
-              cat > backend.tf <<EOF
-          terraform {
-            backend "s3" {
-              bucket       = "$BUCKET"
-              key          = "$STATE_KEY"
-              region       = "$AWS_REGION"
-              encrypt      = true
-              use_lockfile = true
-            }
-          }
-          EOF
-
-              terraform init -reconfigure -input=false
-
-            else
-
-              echo "Bootstrap state is missing."
-              echo "Importing existing S3 bucket into Terraform."
-
-              terraform init -backend=false -input=false
-
-              terraform import \
-                module.terraform_state_bucket.aws_s3_bucket.terraform_state \
-                "$BUCKET"
-
-              echo "Applying remaining bucket configuration."
-
-              terraform apply -input=false -auto-approve
-
-              cat > backend.tf <<EOF
-          terraform {
-            backend "s3" {
-              bucket       = "$BUCKET"
-              key          = "$STATE_KEY"
-              region       = "$AWS_REGION"
-              encrypt      = true
-              use_lockfile = true
-            }
-          }
-          EOF
-
-              echo "Migrating bootstrap state to S3."
-
-              terraform init -migrate-state -force-copy -input=false
-
-            fi
-
-          else
-
-            echo "Bucket does not exist or is inaccessible."
-            echo "Check IAM permissions before continuing."
-            exit 1
-
-          fi
+     
 
       # STEP 2: Initialise main infrastructure backend
       - name: Terraform Init
