@@ -44,45 +44,43 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Terraform Init
-        run: terraform init
-        working-directory: aws-infra-terraform
+      # STEP 1: Checkout repository
       - name: Checkout Repository
         uses: actions/checkout@v4
 
+      # STEP 2: Configure AWS OIDC
       - name: Configure AWS Credentials
         uses: aws-actions/configure-aws-credentials@v4
         with:
           role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
 
+      # STEP 3: Setup Terraform
       - name: Setup Terraform
         uses: hashicorp/setup-terraform@v3
 
-     
-
-      # STEP 2: Initialise main infrastructure backend
+      # STEP 4: Initialise S3 backend
       - name: Terraform Init
         working-directory: aws-infra-terraform
         run: terraform init -input=false
 
-      # STEP 3: Check formatting
+      # STEP 5: Check formatting
       - name: Terraform Format
         working-directory: aws-infra-terraform
         run: terraform fmt -check -recursive
 
-      # STEP 4: Validate configuration
+      # STEP 6: Validate configuration
       - name: Terraform Validate
         working-directory: aws-infra-terraform
         run: terraform validate
 
-      # STEP 5: Automatic plan on push or manual plan
+      # STEP 7: Automatic plan on push or manual plan
       - name: Terraform Plan
         if: github.event_name == 'push' || inputs.action == 'plan'
         working-directory: aws-infra-terraform
         run: terraform plan -input=false
 
-      # STEP 6: Manual apply
+      # STEP 8: Manual apply
       - name: Terraform Apply
         if: github.event_name == 'workflow_dispatch' && inputs.action == 'apply'
         working-directory: aws-infra-terraform
@@ -90,7 +88,7 @@ jobs:
           terraform plan -input=false -out=tfplan
           terraform apply -input=false tfplan
 
-      # STEP 7: Check destroy confirmation
+      # STEP 9: Check destroy confirmation
       - name: Check Destroy Confirmation
         if: github.event_name == 'workflow_dispatch' && inputs.action == 'destroy'
         env:
@@ -98,12 +96,11 @@ jobs:
         shell: bash
         run: |
           if [ "$CONFIRM_DESTROY" != "DESTROY" ]; then
-            echo "Destroy cancelled."
-            echo "Enter DESTROY in the confirmation input."
+            echo "Destroy cancelled. Enter DESTROY to confirm."
             exit 1
           fi
 
-      # STEP 8: Manual destroy
+      # STEP 10: Manual destroy
       - name: Terraform Destroy
         if: github.event_name == 'workflow_dispatch' && inputs.action == 'destroy'
         working-directory: aws-infra-terraform
